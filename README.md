@@ -881,5 +881,3 @@ player.CharacterAdded:Connect(function(newCharacter)
 end)
 
 print("LOCK ON BANANA V7 carregado!")
-
-
