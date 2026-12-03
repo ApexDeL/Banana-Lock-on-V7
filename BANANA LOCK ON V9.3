@@ -45,7 +45,7 @@ local DEFAULT_CONFIG = {
     CameraDistance = 9,
     CameraHeight = 4,
     CameraSide = 3,
-    CameraSmooth = 12,
+    CameraSmooth = 50,
     RotationSmooth = 15,
 }
 
@@ -466,7 +466,7 @@ local headerDragArea = create("Frame", {
 
 local title = makeLabel(
     header,
-    "🍌 LOCK ON BANANA V9.3",
+    "🍌 LOCK ON BANANA ",
     UDim2.new(1, -55, 1, 0),
     UDim2.fromOffset(12, 0),
     16
@@ -630,7 +630,7 @@ local aimDragArea = create("Frame", {
 
 local aimTitle = makeLabel(
     aimHeader,
-    "🍌 BANANA AIMLOCK",
+    "🍌 MIRA DE HITLER",
     UDim2.new(1, -10, 1, 0),
     UDim2.fromOffset(7, 0),
     13
@@ -662,7 +662,7 @@ local panelLockButton = makeButton(
 
 local watermark = makeLabel(
     aimPanel,
-    "Criadores: Mano chatos e ApexDel",
+    "Criador: ApexDel",
     UDim2.new(1, -12, 0, 25),
     UDim2.fromOffset(6, 135),
     9
@@ -701,7 +701,7 @@ local function makeMarkerCorner(x, y, horizontal, vertical)
             horizontal < 0 and x or x - length,
             y
         ),
-        BackgroundColor3 = COLORS.Yellow,
+        BackgroundColor3 = COLORS.Green,
         BorderSizePixel = 0,
         ZIndex = 10,
     }, marker)
@@ -712,7 +712,7 @@ local function makeMarkerCorner(x, y, horizontal, vertical)
             x,
             vertical < 0 and y or y - length
         ),
-        BackgroundColor3 = COLORS.Yellow,
+        BackgroundColor3 = COLORS.Green,
         BorderSizePixel = 0,
         ZIndex = 10,
     }, marker)
