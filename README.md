@@ -363,7 +363,7 @@ corner(aimHeader, 9)
 
 makeLabel(
     aimHeader,
-    "LOCK ON BANANA",
+    "MIRA DE HITLER",
     UDim2.new(1, -10, 1, 0),
     UDim2.fromOffset(7, 0),
     13
@@ -389,7 +389,7 @@ local stateLabel = makeLabel(
 
 local panelLockButton = makeButton(
     aimPanel,
-    "ATIVAR LOCK ON",
+    "ATIVAR MIRA DE HITLER",
     UDim2.new(1, -14, 0, 30),
     UDim2.fromOffset(7, 88)
 )
