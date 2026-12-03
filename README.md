@@ -207,11 +207,12 @@ local bananaImage = create("ImageLabel", {
     Size = UDim2.fromScale(0.9, 0.9),
     Position = UDim2.fromScale(0.05, 0.05),
     BackgroundTransparency = 1,
-    Image = BANANA_IMAGE,
+    Image = "rbxassetid://5113188427",
     ScaleType = Enum.ScaleType.Fit,
 }, launcher)
 
 local bananaFallback = makeLabel(
+bananaFallback.Visible = false
     launcher,
     "🍌",
     UDim2.fromScale(1, 1),
