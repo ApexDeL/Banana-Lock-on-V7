@@ -1,6 +1,5 @@
-
 --==================================================
--- LOCK ON BANANA V8
+-- LOCK ON BANANA V9.3
 -- Criadores: Mano chatos e ApexDel
 -- LocalScript - StarterPlayerScripts
 --==================================================
@@ -12,7 +11,23 @@ local TweenService = game:GetService("TweenService")
 local CollectionService = game:GetService("CollectionService")
 
 local player = Players.LocalPlayer
-local camera = workspace.CurrentCamera
+local playerGui = player:WaitForChild("PlayerGui")
+
+local GUI_NAME = "LockOnBANANA_GUI"
+local RENDER_NAME = "LockOnBANANA_V9_3"
+local TARGET_TAG = "LockOnTarget"
+local BANANA_IMAGE = "rbxassetid://5113188427"
+
+-- Remove uma interface antiga com o mesmo nome, se houver.
+local previousGui = playerGui:FindFirstChild(GUI_NAME)
+if previousGui then
+    previousGui:Destroy()
+end
+
+-- Evita uma ligação de renderização duplicada desta versão.
+pcall(function()
+    RunService:UnbindFromRenderStep(RENDER_NAME)
+end)
 
 --==================================================
 -- CONFIGURAÇÕES
@@ -27,19 +42,14 @@ local DEFAULT_CONFIG = {
     Animations = true,
 
     Range = 100,
-
     CameraDistance = 9,
     CameraHeight = 4,
     CameraSide = 3,
-
     CameraSmooth = 12,
     RotationSmooth = 15,
 }
 
 local CONFIG = table.clone(DEFAULT_CONFIG)
-
-local BANANA_IMAGE = "rbxassetid://5113188427"
-local TARGET_TAG = "LockOnTarget"
 
 local COLORS = {
     Background = Color3.fromRGB(20, 23, 28),
@@ -53,38 +63,49 @@ local COLORS = {
 }
 
 --==================================================
--- ESTADO
+-- ESTADO E CONEXÕES
 --==================================================
 
-local enabled = false
 local destroyed = false
+local enabled = false
 local capturing = nil
 
 local target = nil
 local character = player.Character
-local humanoid
-local root
-
-local savedCameraType
-local savedCameraSubject
-local savedAutoRotate
+local humanoid = nil
+local root = nil
 
 local hubOpen = true
 local panelOpen = true
 
 local connections = {}
 local activeTweens = {}
+local cameraSnapshots = {}
 
-local GUI_NAME = "LockOnBANANA_GUI"
-
---==================================================
--- CONEXÕES
---==================================================
+local savedHumanoid = nil
+local savedAutoRotate = nil
+local camera = workspace.CurrentCamera
+local viewportConnection = nil
 
 local function connect(signal, callback)
     local connection = signal:Connect(callback)
     table.insert(connections, connection)
     return connection
+end
+
+local function disconnectConnection(connection)
+    if not connection then
+        return
+    end
+
+    if connection.Connected then
+        connection:Disconnect()
+    end
+
+    local index = table.find(connections, connection)
+    if index then
+        table.remove(connections, index)
+    end
 end
 
 local function disconnectAll()
@@ -98,7 +119,75 @@ local function disconnectAll()
 end
 
 --==================================================
--- INTERFACE
+-- TWEENS
+-- Um tween por objeto: iniciar outro cancela o anterior.
+--==================================================
+
+local function playTween(object, tweenInfo, properties)
+    if destroyed or not object or not object.Parent then
+        return nil
+    end
+
+    local previousTween = activeTweens[object]
+    if previousTween then
+        previousTween:Cancel()
+    end
+
+    local tween = TweenService:Create(object, tweenInfo, properties)
+    activeTweens[object] = tween
+
+    local completedConnection
+    completedConnection = tween.Completed:Connect(function()
+        if completedConnection then
+            completedConnection:Disconnect()
+            completedConnection = nil
+        end
+
+        if activeTweens[object] == tween then
+            activeTweens[object] = nil
+        end
+    end)
+
+    tween:Play()
+    return tween
+end
+
+local function cancelAllTweens()
+    local pending = {}
+
+    for object, tween in pairs(activeTweens) do
+        table.insert(pending, {object, tween})
+    end
+
+    for _, entry in ipairs(pending) do
+        local object = entry[1]
+        local tween = entry[2]
+
+        pcall(function()
+            tween:Cancel()
+        end)
+
+        if activeTweens[object] == tween then
+            activeTweens[object] = nil
+        end
+    end
+end
+
+local function animateScale(scaleObject, value)
+    if not CONFIG.Animations then
+        scaleObject.Scale = value
+        return nil
+    end
+
+    return playTween(
+        scaleObject,
+        TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+        {Scale = value}
+    )
+end
+
+--==================================================
+-- CRIAÇÃO DE ELEMENTOS
 --==================================================
 
 local gui = Instance.new("ScreenGui")
@@ -106,12 +195,13 @@ gui.Name = GUI_NAME
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.DisplayOrder = 50
-gui.Parent = player:WaitForChild("PlayerGui")
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = playerGui
 
-local function create(class, props, parent)
-    local object = Instance.new(class)
+local function create(className, properties, parent)
+    local object = Instance.new(className)
 
-    for property, value in pairs(props) do
+    for property, value in pairs(properties) do
         object[property] = value
     end
 
@@ -121,7 +211,7 @@ end
 
 local function corner(parent, radius)
     return create("UICorner", {
-        CornerRadius = UDim.new(0, radius or 8)
+        CornerRadius = UDim.new(0, radius or 8),
     }, parent)
 end
 
@@ -142,6 +232,7 @@ local function makeLabel(parent, text, size, position, textSize)
         TextSize = textSize or 14,
         Font = Enum.Font.Gotham,
         TextWrapped = true,
+        ZIndex = 3,
     }, parent)
 end
 
@@ -155,133 +246,143 @@ local function makeButton(parent, text, size, position)
         TextSize = 13,
         Font = Enum.Font.GothamSemibold,
         AutoButtonColor = true,
+        ZIndex = 5,
     }, parent)
 
     corner(button, 7)
 
     connect(button.Activated, function()
-        if destroyed then return end
-
-        if CONFIG.Animations then
-            local original = button.BackgroundColor3
-
-            local tween = TweenService:Create(
-                button,
-                TweenInfo.new(0.12),
-                {BackgroundColor3 = COLORS.Yellow}
-            )
-
-            tween:Play()
-
-            task.delay(0.13, function()
-                if button.Parent then
-                    TweenService:Create(
-                        button,
-                        TweenInfo.new(0.15),
-                        {BackgroundColor3 = original}
-                    ):Play()
-                end
-            end)
+        if destroyed or not CONFIG.Animations then
+            return
         end
+
+        local originalColor = button.BackgroundColor3
+
+        playTween(
+            button,
+            TweenInfo.new(0.12),
+            {BackgroundColor3 = COLORS.Yellow}
+        )
+
+        task.delay(0.13, function()
+            if destroyed or not button.Parent then
+                return
+            end
+
+            playTween(
+                button,
+                TweenInfo.new(0.15),
+                {BackgroundColor3 = originalColor}
+            )
+        end)
     end)
 
     return button
 end
 
 --==================================================
--- ANIMAÇÕES
+-- ARRASTE
+-- O gesto de toque/clique é separado do movimento.
+-- Conexões temporárias são desconectadas ao terminar.
 --==================================================
 
-local function animateScale(scaleObject, value)
-    if not CONFIG.Animations then
-        scaleObject.Scale = value
-        return
-    end
-
-    local tween = TweenService:Create(
-        scaleObject,
-        TweenInfo.new(
-            0.18,
-            Enum.EasingStyle.Quad,
-            Enum.EasingDirection.Out
-        ),
-        {Scale = value}
-    )
-
-    tween:Play()
-    return tween
-end
-
---==================================================
--- ARRASTAR JANELAS
---==================================================
-
-local function makeDraggable(frame, handle)
-    local dragging = false
-    local dragInput
-    local dragStart
-    local startPosition
+local function makeDraggable(frame, handle, scaleObject, onClick)
+    local activeInput = nil
+    local dragStart = nil
+    local startPosition = nil
     local moved = false
+    local inputChangedConnection = nil
 
     handle.Active = true
 
-    connect(handle.InputBegan, function(input)
-        if input.UserInputType ~= Enum.UserInputType.Touch
-        and input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+    local function finishInput(input)
+        if activeInput ~= input then
             return
         end
 
-        dragging = true
+        local shouldClick = onClick ~= nil and not moved
+
+        activeInput = nil
+        dragStart = nil
+        startPosition = nil
         moved = false
 
+        if inputChangedConnection then
+            disconnectConnection(inputChangedConnection)
+            inputChangedConnection = nil
+        end
+
+        if shouldClick and not destroyed then
+            onClick()
+        end
+    end
+
+    connect(handle.InputBegan, function(input)
+        if destroyed or activeInput then
+            return
+        end
+
+        local inputType = input.UserInputType
+        if inputType ~= Enum.UserInputType.Touch
+        and inputType ~= Enum.UserInputType.MouseButton1 then
+            return
+        end
+
+        activeInput = input
         dragStart = input.Position
         startPosition = frame.Position
-        dragInput = input
+        moved = false
 
-        connect(input.Changed, function()
+        inputChangedConnection = connect(input.Changed, function()
             if input.UserInputState == Enum.UserInputState.End then
-                dragging = false
-                dragInput = nil
+                finishInput(input)
             end
         end)
     end)
 
     connect(UIS.InputChanged, function(input)
-        if not dragging or not dragInput then return end
-
-        local valid = false
-
-        if dragInput.UserInputType == Enum.UserInputType.Touch then
-            valid = input == dragInput
-                or input.UserInputType == Enum.UserInputType.Touch
-
-        elseif dragInput.UserInputType == Enum.UserInputType.MouseButton1 then
-            valid = input.UserInputType == Enum.UserInputType.MouseMovement
+        if destroyed or not activeInput or not dragStart or not startPosition then
+            return
         end
 
-        if not valid then return end
+        local validMovement = false
+
+        if activeInput.UserInputType == Enum.UserInputType.Touch then
+            validMovement = input == activeInput
+        elseif activeInput.UserInputType == Enum.UserInputType.MouseButton1 then
+            validMovement = input.UserInputType == Enum.UserInputType.MouseMovement
+        end
+
+        if not validMovement then
+            return
+        end
 
         local delta = input.Position - dragStart
 
-        if delta.Magnitude > 3 then
+        if delta.Magnitude > 5 then
             moved = true
         end
 
-        frame.Position = UDim2.new(
-            startPosition.X.Scale,
-            startPosition.X.Offset + delta.X,
-            startPosition.Y.Scale,
-            startPosition.Y.Offset + delta.Y
-        )
+        if moved then
+            local scale = 1
+            if scaleObject then
+                scale = math.max(scaleObject.Scale, 0.05)
+            end
+
+            frame.Position = UDim2.new(
+                startPosition.X.Scale,
+                startPosition.X.Offset + delta.X / scale,
+                startPosition.Y.Scale,
+                startPosition.Y.Offset + delta.Y / scale
+            )
+        end
     end)
 
-    return function(reset)
-        if reset then
-            moved = false
+    connect(UIS.InputEnded, function(input)
+        if activeInput and input == activeInput then
+            finishInput(input)
         end
-
-        return moved
-    end
+    end)
 end
 
 --==================================================
@@ -295,7 +396,8 @@ local launcher = create("TextButton", {
     BackgroundColor3 = COLORS.Yellow,
     Text = "",
     ClipsDescendants = true,
-    AutoButtonColor = true,
+    AutoButtonColor = false,
+    ZIndex = 20,
 }, gui)
 
 corner(launcher, 100)
@@ -306,6 +408,7 @@ local bananaImage = create("ImageLabel", {
     BackgroundTransparency = 1,
     Image = BANANA_IMAGE,
     ScaleType = Enum.ScaleType.Crop,
+    ZIndex = 21,
 }, launcher)
 
 corner(bananaImage, 100)
@@ -317,16 +420,14 @@ local bananaFallback = makeLabel(
     UDim2.fromScale(0, 0),
     34
 )
-
+bananaFallback.ZIndex = 22
 bananaFallback.Visible = false
 
 connect(bananaImage:GetPropertyChangedSignal("IsLoaded"), function()
-    if not bananaImage.Parent then return end
-
-    bananaFallback.Visible = not bananaImage.IsLoaded
+    if bananaImage.Parent then
+        bananaFallback.Visible = not bananaImage.IsLoaded
+    end
 end)
-
-local launcherMoved = makeDraggable(launcher, launcher)
 
 --==================================================
 -- HUB PRINCIPAL
@@ -338,6 +439,7 @@ local main = create("Frame", {
     Position = UDim2.new(0.5, -220, 0.5, -160),
     BackgroundColor3 = COLORS.Background,
     Visible = true,
+    ZIndex = 1,
 }, gui)
 
 corner(main, 12)
@@ -350,18 +452,25 @@ local hubScale = create("UIScale", {
 local header = create("Frame", {
     Size = UDim2.new(1, 0, 0, 44),
     BackgroundColor3 = COLORS.Header,
+    ZIndex = 2,
 }, main)
-
 corner(header, 12)
+
+local headerDragArea = create("Frame", {
+    Name = "HeaderDragArea",
+    Size = UDim2.new(1, -48, 1, 0),
+    Position = UDim2.fromOffset(0, 0),
+    BackgroundTransparency = 1,
+    ZIndex = 4,
+}, header)
 
 local title = makeLabel(
     header,
-    "🍌 LOCK ON BANANA V8",
+    "🍌 LOCK ON BANANA V9.3",
     UDim2.new(1, -55, 1, 0),
     UDim2.fromOffset(12, 0),
     16
 )
-
 title.TextXAlignment = Enum.TextXAlignment.Left
 
 local closeButton = makeButton(
@@ -375,54 +484,48 @@ local sidebar = create("Frame", {
     Size = UDim2.new(0, 115, 1, -55),
     Position = UDim2.fromOffset(8, 49),
     BackgroundColor3 = COLORS.Panel,
+    ZIndex = 2,
 }, main)
-
 corner(sidebar, 8)
 
 local content = create("Frame", {
     Size = UDim2.new(1, -140, 1, -60),
     Position = UDim2.fromOffset(132, 52),
     BackgroundColor3 = COLORS.Panel,
+    ClipsDescendants = true,
+    ZIndex = 2,
 }, main)
-
 corner(content, 8)
 
-makeDraggable(main, header)
-
 --==================================================
--- ADAPTAÇÃO DE TELA
+-- ADAPTAÇÃO DE TELA E CÂMERA ATUAL
+-- ViewportSize pertence à Camera, não ao UserInputService.
 --==================================================
 
 local function updateScale()
-    local viewport = camera.ViewportSize
+    camera = workspace.CurrentCamera
 
+    if not camera or not main.Parent then
+        return
+    end
+
+    local viewport = camera.ViewportSize
     local widthScale = (viewport.X - 20) / 440
     local heightScale = (viewport.Y - 20) / 320
 
     hubScale.Scale = math.clamp(
         math.min(widthScale, heightScale),
-        0.55,
+        0.45,
         1
     )
 end
-
-connect(camera:GetPropertyChangedSignal("ViewportSize"), updateScale)
-
-connect(workspace:GetPropertyChangedSignal("CurrentCamera"), function()
-    camera = workspace.CurrentCamera
-
-    if camera then
-        updateScale()
-    end
-end)
-
-updateScale()
 
 --==================================================
 -- PÁGINAS
 --==================================================
 
 local pages = {}
+local currentPage = nil
 
 local function newPage(name)
     local page = create("Frame", {
@@ -430,15 +533,18 @@ local function newPage(name)
         Size = UDim2.fromScale(1, 1),
         BackgroundTransparency = 1,
         Visible = false,
+        ZIndex = 3,
     }, content)
 
     pages[name] = page
     return page
 end
 
-local currentPage = nil
-
 local function showPage(name)
+    if not pages[name] then
+        return
+    end
+
     for pageName, page in pairs(pages) do
         page.Visible = pageName == name
     end
@@ -469,7 +575,7 @@ local homePage = newPage("Início")
 
 makeLabel(
     homePage,
-    "Bem-vindo ao BANANA V8!",
+    "Bem-vindo ao BANANA V9.3!",
     UDim2.new(1, -20, 0, 40),
     UDim2.fromOffset(10, 12),
     18
@@ -477,7 +583,7 @@ makeLabel(
 
 makeLabel(
     homePage,
-    "Interface renovada, configurações melhoradas e controle independente.",
+    "Interface revisada, controles independentes e suporte a toque.",
     UDim2.new(1, -25, 0, 70),
     UDim2.fromOffset(12, 60),
     13
@@ -490,7 +596,6 @@ local homeInfo = makeLabel(
     UDim2.fromOffset(12, 155),
     15
 )
-
 homeInfo.TextXAlignment = Enum.TextXAlignment.Left
 
 --==================================================
@@ -502,6 +607,8 @@ local aimPanel = create("Frame", {
     Size = UDim2.fromOffset(210, 170),
     Position = UDim2.new(0, 20, 0.65, 0),
     BackgroundColor3 = COLORS.Background,
+    Visible = true,
+    ZIndex = 6,
 }, gui)
 
 corner(aimPanel, 10)
@@ -510,9 +617,16 @@ stroke(aimPanel, COLORS.Yellow, 1.5)
 local aimHeader = create("Frame", {
     Size = UDim2.new(1, 0, 0, 32),
     BackgroundColor3 = COLORS.Header,
+    ZIndex = 7,
 }, aimPanel)
-
 corner(aimHeader, 9)
+
+local aimDragArea = create("Frame", {
+    Name = "AimHeaderDragArea",
+    Size = UDim2.new(1, -38, 1, 0),
+    BackgroundTransparency = 1,
+    ZIndex = 9,
+}, aimHeader)
 
 local aimTitle = makeLabel(
     aimHeader,
@@ -521,10 +635,7 @@ local aimTitle = makeLabel(
     UDim2.fromOffset(7, 0),
     13
 )
-
 aimTitle.TextXAlignment = Enum.TextXAlignment.Left
-
-makeDraggable(aimPanel, aimHeader)
 
 local targetLabel = makeLabel(
     aimPanel,
@@ -556,8 +667,16 @@ local watermark = makeLabel(
     UDim2.fromOffset(6, 135),
     9
 )
-
 watermark.TextColor3 = COLORS.Yellow
+
+local closePanelButton = makeButton(
+    aimHeader,
+    "X",
+    UDim2.fromOffset(25, 24),
+    UDim2.new(1, -29, 0, 4)
+)
+closePanelButton.ZIndex = 10
+aimTitle.ZIndex = 8
 
 --==================================================
 -- MARCADOR
@@ -569,6 +688,7 @@ local marker = create("Frame", {
     AnchorPoint = Vector2.new(0.5, 0.5),
     BackgroundTransparency = 1,
     Visible = false,
+    ZIndex = 10,
 }, gui)
 
 local function makeMarkerCorner(x, y, horizontal, vertical)
@@ -583,6 +703,7 @@ local function makeMarkerCorner(x, y, horizontal, vertical)
         ),
         BackgroundColor3 = COLORS.Yellow,
         BorderSizePixel = 0,
+        ZIndex = 10,
     }, marker)
 
     create("Frame", {
@@ -593,6 +714,7 @@ local function makeMarkerCorner(x, y, horizontal, vertical)
         ),
         BackgroundColor3 = COLORS.Yellow,
         BorderSizePixel = 0,
+        ZIndex = 10,
     }, marker)
 end
 
@@ -617,14 +739,14 @@ local lockStatus = makeLabel(
 
 local showPanelButton = makeButton(
     lockPage,
-    "OCULTAR / MOSTRAR PAINEL",
+    "OCULTAR PAINEL",
     UDim2.new(1, -20, 0, 38),
     UDim2.fromOffset(10, 55)
 )
 
 makeLabel(
     lockPage,
-    "O alvo é escolhido ao ativar. O sistema procura NPCs marcados com LockOnTarget.",
+    "Procura jogadores, Dummies e NPCs vivos com Humanoid. Objetos do cenário são ignorados.",
     UDim2.new(1, -20, 0, 90),
     UDim2.fromOffset(10, 108),
     12
@@ -643,7 +765,6 @@ local capturingLabel = makeLabel(
     UDim2.fromOffset(10, 5),
     13
 )
-
 capturingLabel.TextXAlignment = Enum.TextXAlignment.Left
 
 local keyButtons = {}
@@ -656,7 +777,6 @@ local function addKeySetting(labelText, configName, y)
         UDim2.fromOffset(10, y),
         12
     )
-
     label.TextXAlignment = Enum.TextXAlignment.Left
 
     local button = makeButton(
@@ -669,6 +789,10 @@ local function addKeySetting(labelText, configName, y)
     keyButtons[configName] = button
 
     connect(button.Activated, function()
+        if destroyed then
+            return
+        end
+
         capturing = configName
         capturingLabel.Text = "Pressione uma tecla..."
         button.Text = "Aguardando..."
@@ -710,7 +834,7 @@ local aboutPage = newPage("Sobre")
 
 makeLabel(
     aboutPage,
-    "LOCK ON BANANA V8\n\nCriadores:\nMano chatos e ApexDel\n\nObrigado por utilizar!",
+    "LOCK ON BANANA V9.3\n\nCriadores:\nMano chatos e ApexDel\n\nObrigado por utilizar!",
     UDim2.new(1, -20, 0, 145),
     UDim2.fromOffset(10, 12),
     15
@@ -731,19 +855,100 @@ addTab("Início", 1)
 addTab("Aimlock", 2)
 addTab("Configurações", 3)
 addTab("Sobre", 4)
-
 showPage("Início")
 
 --==================================================
--- CONTROLES VISUAIS
+-- CÂMERA: SALVAR, CONTROLAR E RESTAURAR
+--==================================================
+
+local function takeCameraControl(currentCamera)
+    if not currentCamera then
+        return
+    end
+
+    if not cameraSnapshots[currentCamera] then
+        cameraSnapshots[currentCamera] = {
+            CameraType = currentCamera.CameraType,
+            CameraSubject = currentCamera.CameraSubject,
+            CFrame = currentCamera.CFrame,
+            Focus = currentCamera.Focus,
+        }
+    end
+
+    currentCamera.CameraType = Enum.CameraType.Scriptable
+end
+
+local function restoreCameraControl()
+    local currentCamera = workspace.CurrentCamera
+
+    for savedCamera, state in pairs(cameraSnapshots) do
+        if savedCamera and savedCamera.Parent then
+            local subject = state.CameraSubject
+
+            savedCamera.CFrame = state.CFrame
+            savedCamera.Focus = state.Focus
+
+            if subject and subject.Parent then
+                savedCamera.CameraSubject = subject
+            elseif savedCamera == currentCamera then
+                local currentCharacter = player.Character
+                local currentHumanoid = currentCharacter
+                    and currentCharacter:FindFirstChildOfClass("Humanoid")
+
+                if currentHumanoid then
+                    savedCamera.CameraSubject = currentHumanoid
+                end
+            end
+
+            savedCamera.CameraType = state.CameraType or Enum.CameraType.Custom
+        end
+    end
+
+    table.clear(cameraSnapshots)
+
+    if savedHumanoid and savedHumanoid.Parent then
+        savedHumanoid.AutoRotate = savedAutoRotate
+    end
+
+    savedHumanoid = nil
+    savedAutoRotate = nil
+end
+
+local function watchCurrentCamera()
+    camera = workspace.CurrentCamera
+
+    if viewportConnection then
+        disconnectConnection(viewportConnection)
+        viewportConnection = nil
+    end
+
+    if camera then
+        viewportConnection = connect(
+            camera:GetPropertyChangedSignal("ViewportSize"),
+            updateScale
+        )
+
+        if enabled then
+            takeCameraControl(camera)
+        end
+
+        updateScale()
+    end
+end
+
+connect(
+    workspace:GetPropertyChangedSignal("CurrentCamera"),
+    watchCurrentCamera
+)
+watchCurrentCamera()
+
+--==================================================
+-- CONTROLES VISUAIS E ABRIR/FECHAR JANELAS
 --==================================================
 
 local function updateLockUI()
     stateLabel.Text = enabled and "STATUS: ON" or "STATUS: OFF"
-
-    stateLabel.TextColor3 = enabled
-        and COLORS.Green
-        or COLORS.Red
+    stateLabel.TextColor3 = enabled and COLORS.Green or COLORS.Red
 
     lockStatus.Text = enabled
         and "Aimlock: LIGADO"
@@ -754,104 +959,164 @@ local function updateLockUI()
         or "ATIVAR LOCK ON"
 end
 
-local function toggleHub()
-    if destroyed then return end
+local function cancelKeyCapture(message)
+    if capturing then
+        local button = keyButtons[capturing]
+        if button then
+            button.Text = CONFIG[capturing].Name
+        end
+    end
 
-    hubOpen = not hubOpen
+    capturing = nil
 
-    if hubOpen then
-        main.Visible = true
-        animateScale(hubScale, 1)
-    else
-        animateScale(hubScale, 0.92)
-
-        task.delay(0.19, function()
-            if not destroyed and not hubOpen then
-                main.Visible = false
-            end
-        end)
+    if message then
+        capturingLabel.Text = message
     end
 end
 
-local function togglePanel()
-    if destroyed then return end
-
-    panelOpen = not panelOpen
-    aimPanel.Visible = panelOpen
-end
-
-connect(closeButton.Activated, function()
-    if destroyed then return end
-
-    hubOpen = false
-    main.Visible = false
-end)
-
-connect(launcher.Activated, function()
-    if launcherMoved() then
-        launcherMoved(true)
+local function setHubOpen(value)
+    if destroyed then
         return
     end
 
-    toggleHub()
+    hubOpen = value
+
+    if hubOpen then
+        main.Visible = true
+
+        if CONFIG.Animations then
+            hubScale.Scale = 0.92
+            animateScale(hubScale, 1)
+        else
+            hubScale.Scale = 1
+        end
+    else
+        cancelKeyCapture("Configuração cancelada")
+
+        if CONFIG.Animations then
+            animateScale(hubScale, 0.92)
+
+            task.delay(0.19, function()
+                if not destroyed and not hubOpen and main.Parent then
+                    main.Visible = false
+                end
+            end)
+        else
+            main.Visible = false
+        end
+    end
+end
+
+local function toggleHub()
+    setHubOpen(not hubOpen)
+end
+
+local function setPanelOpen(value)
+    if destroyed then
+        return
+    end
+
+    panelOpen = value
+    aimPanel.Visible = panelOpen
+
+    showPanelButton.Text = panelOpen
+        and "OCULTAR PAINEL"
+        or "MOSTRAR PAINEL"
+end
+
+local function togglePanel()
+    setPanelOpen(not panelOpen)
+end
+
+-- Arraste só nas áreas reservadas; os botões X não fazem parte delas.
+makeDraggable(main, headerDragArea, hubScale, nil)
+makeDraggable(aimPanel, aimDragArea, nil, nil)
+makeDraggable(launcher, launcher, nil, toggleHub)
+
+connect(closeButton.Activated, function()
+    setHubOpen(false)
+end)
+
+connect(closePanelButton.Activated, function()
+    setPanelOpen(false)
 end)
 
 connect(showPanelButton.Activated, togglePanel)
 
 --==================================================
--- LOCALIZAR NPC
+-- LOCALIZAR JOGADORES, DUMMIES E NPCS
 --==================================================
 
-local function getNPCParts(model)
+local function getTargetParts(model)
     if not model or not model:IsA("Model") then
         return nil, nil
     end
 
-    local npcHumanoid = model:FindFirstChildOfClass("Humanoid")
-    local npcRoot = model:FindFirstChild("HumanoidRootPart")
-
-    if not npcHumanoid or not npcRoot then
+    -- Só considera personagens controlados por Humanoid.
+    -- Isso inclui personagens de jogadores, Dummies R6/R15 e NPCs.
+    -- Objetos comuns do cenário não possuem Humanoid e são descartados.
+    local targetHumanoid = model:FindFirstChildOfClass("Humanoid")
+    if not targetHumanoid or targetHumanoid.Health <= 0 then
         return nil, nil
     end
 
-    if npcHumanoid.Health <= 0 then
+    local targetRoot = model:FindFirstChild("HumanoidRootPart")
+        or model.PrimaryPart
+        or model:FindFirstChild("UpperTorso")
+        or model:FindFirstChild("Torso")
+        or model:FindFirstChild("Head")
+
+    if not targetRoot or not targetRoot:IsA("BasePart") then
         return nil, nil
     end
 
-    return npcHumanoid, npcRoot
+    return targetHumanoid, targetRoot
 end
 
 local function findTarget()
-    if not camera or not root then
+    camera = workspace.CurrentCamera
+
+    if not camera or not root or not root.Parent then
         return nil
     end
 
     local viewport = camera.ViewportSize
     local center = Vector2.new(viewport.X / 2, viewport.Y / 2)
-
     local bestScore = math.huge
     local bestTarget = nil
 
-    for _, model in ipairs(CollectionService:GetTagged(TARGET_TAG)) do
-        if model:IsA("Model") and model ~= character then
-            local npcHumanoid, npcRoot = getNPCParts(model)
+    -- Cada Model é avaliado uma única vez. A validação por Humanoid impede
+    -- que paredes, construções, árvores e outros objetos sejam selecionados.
+    for _, model in ipairs(workspace:GetDescendants()) do
+        if model:IsA("Model") and model ~= character
+        and model:IsDescendantOf(workspace) then
+            local targetHumanoid, targetRoot = getTargetParts(model)
 
-            if npcHumanoid and npcRoot then
-                local distance = (npcRoot.Position - root.Position).Magnitude
+            if targetHumanoid and targetRoot then
+                -- Não selecionar o próprio jogador, mas aceitar todos os demais.
+                local targetPlayer = Players:GetPlayerFromCharacter(model)
+                if not targetPlayer or targetPlayer ~= player then
+                    local distance = (targetRoot.Position - root.Position).Magnitude
 
-                if distance <= CONFIG.Range then
-                    local screenPosition, visible =
-                        camera:WorldToViewportPoint(npcRoot.Position)
+                    if distance <= CONFIG.Range then
+                        local screenPosition, onScreen =
+                            camera:WorldToViewportPoint(targetRoot.Position)
 
-                    if visible and screenPosition.Z > 0 then
-                        local score = (
-                            Vector2.new(screenPosition.X, screenPosition.Y)
-                            - center
-                        ).Magnitude
+                        -- Só seleciona alvos à frente da câmera.
+                        if screenPosition.Z > 0 then
+                            local screenDistance = (
+                                Vector2.new(screenPosition.X, screenPosition.Y) - center
+                            ).Magnitude
 
-                        if score < bestScore then
-                            bestScore = score
-                            bestTarget = model
+                            local score = screenDistance
+                            if not onScreen then
+                                score = score + math.max(viewport.X, viewport.Y) * 1.5
+                            end
+
+                            if score < bestScore then
+                                bestScore = score
+                                bestTarget = model
+                            end
                         end
                     end
                 end
@@ -863,105 +1128,95 @@ local function findTarget()
 end
 
 --==================================================
--- CÂMERA
---==================================================
-
-local function restoreCamera()
-    if humanoid and humanoid.Parent then
-        humanoid.AutoRotate = savedAutoRotate
-    end
-
-    if camera then
-        camera.CameraType = savedCameraType or Enum.CameraType.Custom
-
-        if savedCameraSubject and savedCameraSubject.Parent then
-            camera.CameraSubject = savedCameraSubject
-        elseif humanoid and humanoid.Parent then
-            camera.CameraSubject = humanoid
-        end
-    end
-end
-
---==================================================
 -- ATIVAR / DESATIVAR LOCK ON
 --==================================================
 
 local function setLock(value)
-    if destroyed then return end
-
-    if value == enabled then
+    if destroyed then
         return
     end
 
     if value then
-        camera = workspace.CurrentCamera
+        if enabled then
+            return
+        end
 
         character = player.Character
         humanoid = character and character:FindFirstChildOfClass("Humanoid")
         root = character and character:FindFirstChild("HumanoidRootPart")
+        camera = workspace.CurrentCamera
 
-        if not humanoid or not root or not camera then
+        if not humanoid or humanoid.Health <= 0
+        or not root or not root:IsA("BasePart")
+        or not camera then
             targetLabel.Text = "Personagem indisponível"
+            updateLockUI()
             return
         end
 
         target = findTarget()
 
         if not target then
-            targetLabel.Text = "Nenhum NPC encontrado"
+            targetLabel.Text = "Nenhum alvo encontrado"
+            updateLockUI()
             return
         end
 
+        savedHumanoid = humanoid
         savedAutoRotate = humanoid.AutoRotate
-        savedCameraType = camera.CameraType
-        savedCameraSubject = camera.CameraSubject
-
         humanoid.AutoRotate = false
-        camera.CameraType = Enum.CameraType.Scriptable
 
         enabled = true
+        takeCameraControl(camera)
 
         targetLabel.Text = "Alvo: " .. target.Name
-
+        updateLockUI()
     else
+        if not enabled and next(cameraSnapshots) == nil and not savedHumanoid then
+            target = nil
+            marker.Visible = false
+            updateLockUI()
+            return
+        end
+
         enabled = false
-
-        restoreCamera()
-
         target = nil
         marker.Visible = false
-        targetLabel.Text = "Alvo: Nenhum"
-    end
 
-    updateLockUI()
+        restoreCameraControl()
+
+        targetLabel.Text = "Alvo: Nenhum"
+        updateLockUI()
+    end
 end
 
 connect(panelLockButton.Activated, function()
     setLock(not enabled)
 end)
-
 --==================================================
 -- TECLAS CONFIGURÁVEIS
 --==================================================
 
 local function keyAlreadyUsed(key, currentName)
-    for name, value in pairs(CONFIG) do
-        if name ~= currentName and value == key then
-            if name == "LockKey"
-            or name == "PanelKey"
-            or name == "HubKey" then
-                return true
-            end
+    local keyNames = {"LockKey", "PanelKey", "HubKey"}
+
+    for _, name in ipairs(keyNames) do
+        if name ~= currentName and CONFIG[name] == key then
+            return true
         end
     end
 
     return false
 end
 
-connect(UIS.InputBegan, function(input, processed)
-    if destroyed then return end
+local function updateHomeKeys()
+    homeInfo.Text = "Lock On: " .. CONFIG.LockKey.Name
+        .. "\nPainel: " .. CONFIG.PanelKey.Name
+        .. "\nHub: " .. CONFIG.HubKey.Name
+end
 
-    if input.UserInputType ~= Enum.UserInputType.Keyboard then
+connect(UIS.InputBegan, function(input, processed)
+    if destroyed or input.UserInputType ~= Enum.UserInputType.Keyboard then
         return
     end
 
@@ -978,40 +1233,38 @@ connect(UIS.InputBegan, function(input, processed)
         end
 
         if key == Enum.KeyCode.Escape then
-            capturing = nil
-            capturingLabel.Text = "Configuração cancelada"
-
-            keyButtons[configName].Text = CONFIG[configName].Name
+            cancelKeyCapture("Configuração cancelada")
             return
         end
 
         if keyAlreadyUsed(key, configName) then
-            capturingLabel.Text = "Essa tecla já está em uso!"
-
-            keyButtons[configName].Text = CONFIG[configName].Name
-            capturing = nil
+            cancelKeyCapture("Essa tecla já está em uso!")
             return
         end
 
         CONFIG[configName] = key
-
         keyButtons[configName].Text = key.Name
-        capturingLabel.Text = "Tecla configurada!"
-
         capturing = nil
+        capturingLabel.Text = "Tecla configurada!"
+        updateHomeKeys()
         return
     end
 
-    if processed then return end
+    -- F7 é conferido antes do gameProcessedEvent. Assim, o Roblox ou
+    -- outro controle não consegue bloquear o atalho de abrir/fechar o Hub.
+    if input.KeyCode == CONFIG.HubKey then
+        toggleHub()
+        return
+    end
+
+    if processed then
+        return
+    end
 
     if input.KeyCode == CONFIG.LockKey then
         setLock(not enabled)
-
     elseif input.KeyCode == CONFIG.PanelKey then
         togglePanel()
-
-    elseif input.KeyCode == CONFIG.HubKey then
-        toggleHub()
     end
 end)
 
@@ -1037,11 +1290,12 @@ connect(animationButton.Activated, function()
     animationButton.Text = CONFIG.Animations
         and "Animações: ON"
         or "Animações: OFF"
-end)
 
---==================================================
--- RESTAURAR POSIÇÕES
---==================================================
+    if not CONFIG.Animations then
+        cancelAllTweens()
+        hubScale.Scale = 1
+    end
+end)
 
 local function restorePositions()
     main.Position = UDim2.new(0.5, -220, 0.5, -160)
@@ -1061,10 +1315,14 @@ local function resetSettings()
     markerButton.Text = "Marcador: ON"
     animationButton.Text = "Animações: ON"
 
-    capturing = nil
-    capturingLabel.Text = "Configurações restauradas"
+    marker.Visible = false
+    hubScale.Scale = 1
 
+    cancelKeyCapture("Configurações restauradas")
     restorePositions()
+    updateHomeKeys()
+    setPanelOpen(true)
+    updateScale()
 end
 
 connect(resetButton.Activated, resetSettings)
@@ -1074,7 +1332,7 @@ connect(resetButton.Activated, resetSettings)
 --==================================================
 
 local function isStunned()
-    if not humanoid then
+    if not humanoid or not humanoid.Parent then
         return true
     end
 
@@ -1088,7 +1346,7 @@ end
 --==================================================
 
 RunService:BindToRenderStep(
-    "LockOnBANANA_V8",
+    RENDER_NAME,
     Enum.RenderPriority.Camera.Value + 1,
     function(dt)
         if destroyed or not enabled then
@@ -1103,6 +1361,9 @@ RunService:BindToRenderStep(
             return
         end
 
+        -- Registra e assume uma câmera nova, caso o jogo a substitua.
+        takeCameraControl(camera)
+
         if camera.CameraType ~= Enum.CameraType.Scriptable then
             camera.CameraType = Enum.CameraType.Scriptable
         end
@@ -1112,15 +1373,13 @@ RunService:BindToRenderStep(
             return
         end
 
-        local npcHumanoid, npcRoot = getNPCParts(target)
-
-        if not npcHumanoid or not npcRoot then
+        local targetHumanoid, targetRoot = getTargetParts(target)
+        if not targetHumanoid or not targetRoot then
             setLock(false)
             return
         end
 
         character = player.Character
-
         if not character or not character.Parent then
             setLock(false)
             return
@@ -1129,20 +1388,25 @@ RunService:BindToRenderStep(
         humanoid = character:FindFirstChildOfClass("Humanoid")
         root = character:FindFirstChild("HumanoidRootPart")
 
-        if not humanoid or not root then
+        if not humanoid or humanoid.Health <= 0
+        or not root or not root:IsA("BasePart") then
             setLock(false)
             return
         end
 
-        local targetPosition = npcRoot.Position
+        local targetPosition = targetRoot.Position
+        local distance = (targetPosition - root.Position).Magnitude
+
+        if distance > CONFIG.Range then
+            setLock(false)
+            return
+        end
 
         -- MARCADOR
-
         local screenPosition, onScreen =
             camera:WorldToViewportPoint(targetPosition)
 
-        marker.Visible =
-            CONFIG.MarkerVisible
+        marker.Visible = CONFIG.MarkerVisible
             and onScreen
             and screenPosition.Z > 0
 
@@ -1156,7 +1420,6 @@ RunService:BindToRenderStep(
         targetLabel.Text = "Alvo: " .. target.Name
 
         -- ROTAÇÃO DO PERSONAGEM
-
         local flatTarget = Vector3.new(
             targetPosition.X,
             root.Position.Y,
@@ -1166,65 +1429,73 @@ RunService:BindToRenderStep(
         local direction = flatTarget - root.Position
 
         if not isStunned() and direction.Magnitude > 0.01 then
-            local desiredRotation = CFrame.lookAt(
-                root.Position,
-                flatTarget
-            )
+            local desiredRotation = CFrame.lookAt(root.Position, flatTarget)
+            local rotationAlpha = 1 - math.exp(-CONFIG.RotationSmooth * dt)
 
-            local rotationAlpha = 1 - math.exp(
-                -CONFIG.RotationSmooth * dt
-            )
-
-            root.CFrame = root.CFrame:Lerp(
-                desiredRotation,
-                rotationAlpha
-            )
+            root.CFrame = root.CFrame:Lerp(desiredRotation, rotationAlpha)
         end
 
         -- CÂMERA ESTILO SHIFT LOCK
-
         local right = root.CFrame.RightVector
         local back = -root.CFrame.LookVector
 
-        local cameraPosition =
-            root.Position
+        local cameraPosition = root.Position
             + Vector3.new(0, CONFIG.CameraHeight, 0)
             + back * CONFIG.CameraDistance
             + right * CONFIG.CameraSide
 
-        local desiredCamera = CFrame.lookAt(
-            cameraPosition,
-            targetPosition
-        )
+        local desiredCamera = CFrame.lookAt(cameraPosition, targetPosition)
+        local cameraAlpha = 1 - math.exp(-CONFIG.CameraSmooth * dt)
 
-        local cameraAlpha = 1 - math.exp(
-            -CONFIG.CameraSmooth * dt
-        )
-
-        camera.CFrame = camera.CFrame:Lerp(
-            desiredCamera,
-            cameraAlpha
-        )
+        camera.CFrame = camera.CFrame:Lerp(desiredCamera, cameraAlpha)
+        camera.Focus = CFrame.new(targetPosition)
     end
 )
 
 --==================================================
--- RESPAWN
+-- RESPAWN E REMOÇÃO DO PERSONAGEM
 --==================================================
 
-connect(player.CharacterAdded, function(newCharacter)
-    if destroyed then return end
+connect(player.CharacterRemoving, function()
+    if destroyed then
+        return
+    end
 
     if enabled then
         setLock(false)
     end
 
+    character = nil
+    humanoid = nil
+    root = nil
+    target = nil
+    marker.Visible = false
+end)
+
+connect(player.CharacterAdded, function(newCharacter)
+    if destroyed then
+        return
+    end
+
     character = newCharacter
+    humanoid = nil
+    root = nil
+    target = nil
+    marker.Visible = false
 
-    humanoid = newCharacter:WaitForChild("Humanoid")
-    root = newCharacter:WaitForChild("HumanoidRootPart")
+    task.spawn(function()
+        local newHumanoid = newCharacter:WaitForChild("Humanoid", 10)
+        local newRoot = newCharacter:WaitForChild("HumanoidRootPart", 10)
 
-    if destroyed then return end
+        if destroyed or player.Character ~= newCharacter then
+            return
+        end
+
+        if newHumanoid and newRoot then
+            humanoid = newHumanoid
+            root = newRoot
+        end
+    end)
 end)
 
 --==================================================
@@ -1232,28 +1503,35 @@ end)
 --==================================================
 
 local function destroySystem()
-    if destroyed then return end
-
-    if enabled then
-        setLock(false)
+    if destroyed then
+        return
     end
 
+    -- Restaura a câmera e o AutoRotate antes de remover a interface.
+    setLock(false)
     destroyed = true
 
     pcall(function()
-        RunService:UnbindFromRenderStep("LockOnBANANA_V8")
+        RunService:UnbindFromRenderStep(RENDER_NAME)
     end)
 
+    cancelAllTweens()
     disconnectAll()
 
-    for _, tween in ipairs(activeTweens) do
-        pcall(function()
-            tween:Cancel()
-        end)
+    if viewportConnection then
+        disconnectConnection(viewportConnection)
+        viewportConnection = nil
     end
 
-    gui:Destroy()
-    script:Destroy()
+    if gui and gui.Parent then
+        gui:Destroy()
+    end
+
+    print("LOCK ON BANANA V9.3 destruído!")
+
+    if script and script.Parent then
+        script:Destroy()
+    end
 end
 
 connect(destroyButton.Activated, destroySystem)
@@ -1263,5 +1541,8 @@ connect(destroyButton.Activated, destroySystem)
 --==================================================
 
 updateLockUI()
+updateHomeKeys()
+updateScale()
+setPanelOpen(true)
 
-print("LOCK ON BANANA V8 carregado!")
+print("LOCK ON BANANA V9.3 carregado com sucesso!")
