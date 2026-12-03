@@ -212,7 +212,6 @@ local bananaImage = create("ImageLabel", {
 }, launcher)
 
 local bananaFallback = makeLabel(
-bananaFallback.Visible = false
     launcher,
     "🍌",
     UDim2.fromScale(1, 1),
@@ -220,8 +219,9 @@ bananaFallback.Visible = false
     34
 )
 
-bananaFallback.Visible = BANANA_IMAGE == "rbxassetid://0"
-bananaImage.Visible = not bananaFallback.Visible
+bananaFallback.Visible = false
+bananaImage.Visible = true
+
 
 --==================================================
 -- HUB
