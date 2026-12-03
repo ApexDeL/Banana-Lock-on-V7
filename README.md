@@ -198,18 +198,21 @@ local launcher = create("TextButton", {
     BackgroundColor3 = Color3.fromRGB(255, 220, 60),
     Text = "",
     AutoButtonColor = true,
+    ClipsDescendants = true,
 }, gui)
 
-corner(launcher, 18)
+corner(launcher, 100)
 stroke(launcher, Color3.fromRGB(255, 245, 150), 2)
 
 local bananaImage = create("ImageLabel", {
-    Size = UDim2.fromScale(0.9, 0.9),
-    Position = UDim2.fromScale(0.05, 0.05),
+    Size = UDim2.fromScale(1, 1),
+    Position = UDim2.fromScale(0, 0),
     BackgroundTransparency = 1,
     Image = "rbxassetid://5113188427",
-    ScaleType = Enum.ScaleType.Fit,
+    ScaleType = Enum.ScaleType.Crop,
 }, launcher)
+
+corner(bananaImage, 100)
 
 local bananaFallback = makeLabel(
     launcher,
@@ -221,7 +224,6 @@ local bananaFallback = makeLabel(
 
 bananaFallback.Visible = false
 bananaImage.Visible = true
-
 
 --==================================================
 -- HUB
