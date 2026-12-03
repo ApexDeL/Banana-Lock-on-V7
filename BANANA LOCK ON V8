@@ -406,7 +406,7 @@ local function updateScale()
     )
 end
 
-connect(UIS:GetPropertyChangedSignal("ViewportSize"), updateScale)
+connect(camera:GetPropertyChangedSignal("ViewportSize"), updateScale)
 
 connect(workspace:GetPropertyChangedSignal("CurrentCamera"), function()
     camera = workspace.CurrentCamera
