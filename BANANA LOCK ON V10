@@ -128,32 +128,40 @@ end
 -- As duas verificacoes pedidas: velocidade baixa OU atributo de stun.
 local function isStunned(checkHumanoid, checkCharacter)
     if not checkHumanoid or not checkHumanoid.Parent then
+
+local function isStunned(checkHumanoid, checkCharacter)
+    if not checkHumanoid or not checkHumanoid.Parent then
         return true
     end
 
+    -- Verifica imobilização por velocidade.
     local speedStunned = checkHumanoid.WalkSpeed <= 0.1
-    local attributeStunned = isBooleanOrPositiveAttribute(
-        checkHumanoid:GetAttribute("Stunned")
-    ) or isBooleanOrPositiveAttribute(
-        checkHumanoid:GetAttribute("IsStunned")
-    )
+
+    -- Verifica atributos de stun e ragdoll.
+    local attributeStunned =
+        isBooleanOrPositiveAttribute(checkHumanoid:GetAttribute("Stunned"))
+        or isBooleanOrPositiveAttribute(checkHumanoid:GetAttribute("IsStunned"))
+        or isBooleanOrPositiveAttribute(checkHumanoid:GetAttribute("Ragdolled"))
+        or isBooleanOrPositiveAttribute(checkHumanoid:GetAttribute("IsRagdolled"))
 
     if checkCharacter then
         attributeStunned = attributeStunned
             or isBooleanOrPositiveAttribute(checkCharacter:GetAttribute("Stunned"))
             or isBooleanOrPositiveAttribute(checkCharacter:GetAttribute("IsStunned"))
+            or isBooleanOrPositiveAttribute(checkCharacter:GetAttribute("Ragdolled"))
+            or isBooleanOrPositiveAttribute(checkCharacter:GetAttribute("IsRagdolled"))
     end
 
-    return speedStunned or attributeStunned or checkHumanoid.PlatformStand
-end
+    -- Verifica estados nativos de ragdoll/física.
+    local state = checkHumanoid:GetState()
+    local ragdollState =
+        state == Enum.HumanoidStateType.Physics
+        or state == Enum.HumanoidStateType.Ragdoll
 
-local function getRotationAlpha(dt)
-    local speed = clampNumber(CONFIG.RotationSpeed, 0, 100)
-    if speed <= 0 then
-        return 1
-    end
-    local response = 1.5 + (speed * 0.28)
-    return 1 - math.exp(-response * math.max(dt, 0))
+    return speedStunned
+        or attributeStunned
+        or ragdollState
+        or checkHumanoid.PlatformStand
 end
 
 -- Quanto maior CameraSmooth, menor a resposta: a camera fica mais suave.
