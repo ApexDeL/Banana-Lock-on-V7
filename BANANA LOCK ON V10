@@ -125,19 +125,14 @@ local function isBooleanOrPositiveAttribute(value)
     return false
 end
 
--- As duas verificacoes pedidas: velocidade baixa OU atributo de stun.
-local function isStunned(checkHumanoid, checkCharacter)
-    if not checkHumanoid or not checkHumanoid.Parent then
-
+-- Verifica stun, ragdoll e imobilização.
 local function isStunned(checkHumanoid, checkCharacter)
     if not checkHumanoid or not checkHumanoid.Parent then
         return true
     end
 
-    -- Verifica imobilização por velocidade.
     local speedStunned = checkHumanoid.WalkSpeed <= 0.1
 
-    -- Verifica atributos de stun e ragdoll.
     local attributeStunned =
         isBooleanOrPositiveAttribute(checkHumanoid:GetAttribute("Stunned"))
         or isBooleanOrPositiveAttribute(checkHumanoid:GetAttribute("IsStunned"))
@@ -151,6 +146,19 @@ local function isStunned(checkHumanoid, checkCharacter)
             or isBooleanOrPositiveAttribute(checkCharacter:GetAttribute("Ragdolled"))
             or isBooleanOrPositiveAttribute(checkCharacter:GetAttribute("IsRagdolled"))
     end
+
+    local state = checkHumanoid:GetState()
+
+    local ragdollState =
+        state == Enum.HumanoidStateType.Physics
+        or state == Enum.HumanoidStateType.Ragdoll
+
+    return speedStunned
+        or attributeStunned
+        or ragdollState
+        or checkHumanoid.PlatformStand
+end
+
 
     -- Verifica estados nativos de ragdoll/física.
     local state = checkHumanoid:GetState()
